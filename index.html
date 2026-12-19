@@ -201,15 +201,28 @@ function sqXY(sq) {
 const smooth = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
 const lerp = (a, b, p) => a + (b - a) * p;
 
-function drawPiece(code, x, y, alpha = 1) {
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const easeOutBack = x => { x = clamp01(x) - 1; return 1 + 2.7 * x * x * x + 1.7 * x * x; };
+const easeOut = x => 1 - (1 - clamp01(x)) ** 3;
+const hash = n => { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); }; // 같은 시간이면 항상 같은 화면(되감기·녹화용)
+const sqCenter = sq => { const [x, y] = sqXY(sq); return [x + SQ / 2, y + SQ / 2]; };
+const BC = [W / 2, BOARD_Y + 4 * SQ]; // 보드 중심
+const FOLLOW_ZOOM = 1.5;              // 카메라가 따라갈 때 최대 배율
+const moveDur = i => Math.min(ANIM, tl.times[i] - (i ? tl.times[i - 1] : 0));
+
+function drawPiece(code, x, y, { alpha = 1, scale = 1, rot = 0, pivot = 0.5 } = {}) {
+  ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.drawImage(assets.pieces[code], x, y, SQ, SQ);
-  ctx.globalAlpha = 1;
+  ctx.translate(x + SQ / 2, y + SQ * pivot); ctx.rotate(rot); ctx.scale(scale, scale);
+  ctx.drawImage(assets.pieces[code], -SQ / 2, -SQ * pivot, SQ, SQ);
+  ctx.restore();
 }
 
-function drawBadge(code, sq, size) {
-  const [x, y] = sqXY(sq), r = SQ * 0.22 * size, cx = x + SQ - r * 0.7, cy = y + r * 0.7;
-  ctx.drawImage(assets.icons[CLASSES[code]], cx - r, cy - r, r * 2, r * 2);
+function drawBadge(code, sq, size, rot) {
+  const [x, y] = sqXY(sq), r = SQ * 0.22 * size;
+  ctx.save(); ctx.translate(x + SQ * 0.85, y + SQ * 0.15); ctx.rotate(rot);
+  ctx.drawImage(assets.icons[CLASSES[code]], -r, -r, r * 2, r * 2);
+  ctx.restore();
 }
 
 // highlight 연출: 착지 0.6초 전부터 확대, 1.0초 유지, 0.6초 동안 복귀
@@ -222,6 +235,33 @@ function highlightAt(t) {
     if (w > best.w) best = { w, sq: m.move.to, k };
   });
   return best;
+}
+
+// 수 하나를 담는 화면: 출발·도착 칸(체크면 상대 킹까지)이 모두 보이게 가운데와 배율을 정함
+function frameMove(m) {
+  const sqs = [m.from, m.to];
+  if (/[+#]/.test(m.san)) { const b = fenBoard(m.after), k = (m.color === 'w' ? 'b' : 'w') + 'K'; sqs.push(Object.keys(b).find(sq => b[sq] === k)); }
+  const xs = sqs.map(sq => sqCenter(sq)[0]), ys = sqs.map(sq => sqCenter(sq)[1]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const span = Math.max(x1 - x0, y1 - y0) / SQ;
+  return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: Math.max(1, Math.min(FOLLOW_ZOOM, 8 / (span + 3))) };
+}
+
+// 카메라: 처음엔 보드 전체, 수마다 출발 직전 0.5초 안에 다음 수 쪽으로 옮겨감
+function camera(t) {
+  let cam = { x: BC[0], y: BC[1], s: 1 };
+  for (let i = 0; i < tl.shown.length; i++) {
+    const t1 = tl.times[i] - moveDur(i), t0 = Math.max(i ? tl.times[i - 1] : 0, t1 - 0.5);
+    if (t <= t0) break;
+    const k = smooth((t - t0) / Math.max(0.01, t1 - t0)), f = frameMove(tl.shown[i].move);
+    cam = { x: lerp(cam.x, f.x, k), y: lerp(cam.y, f.y, k), s: lerp(cam.s, f.s, k) };
+  }
+  const hl = highlightAt(t);
+  if (hl.w > 0) {
+    const [x, y] = sqCenter(hl.sq);
+    cam = { x: lerp(cam.x, x, hl.w), y: lerp(cam.y, y, hl.w), s: cam.s * (1 + 0.5 * hl.w) };
+  }
+  return { ...cam, hl };
 }
 
 function render(t) {
@@ -237,21 +277,26 @@ function render(t) {
   while (i + 1 < times.length && times[i + 1] <= t) i++; // 마지막으로 착지한 수
   let moving = null, p = 0;
   if (i + 1 < times.length) {
-    const n = i + 1, dur = Math.min(ANIM, times[n] - (n ? times[n - 1] : 0));
-    if (t > times[n] - dur) { moving = shown[n].move; p = smooth((t - (times[n] - dur)) / dur); }
+    const n = i + 1, dur = moveDur(n);
+    if (t > times[n] - dur) { moving = shown[n].move; p = (t - (times[n] - dur)) / dur; }
   }
+  const landed = !moving && i >= 0 ? shown[i] : null, d = landed ? t - times[i] : 0;
   const last = moving || (i >= 0 ? shown[i].move : null);
   const board = fenBoard(moving ? moving.after : last ? last.after : shown[0].move.before);
+  const kingOf = color => Object.keys(board).find(sq => board[sq] === color + 'K');
+  const mate = landed && landed.move.san.includes('#');
 
-  const hl = highlightAt(t), bc = [W / 2, BOARD_Y + 4 * SQ];
+  const cam = camera(t), hl = cam.hl;
   ctx.save();
   ctx.beginPath(); ctx.rect(0, BOARD_Y - 40, W, 8 * SQ + 80); ctx.clip();
-  if (hl.w > 0) {
-    const [x, y] = sqXY(hl.sq), s = 1 + 0.6 * hl.w, half = 4 * SQ / s;
-    const clamp = (v, c) => Math.min(c + 4 * SQ - half, Math.max(c - 4 * SQ + half, v)); // 확대해도 보드 밖이 보이지 않게
-    ctx.translate(bc[0], bc[1]); ctx.scale(s, s);
-    ctx.translate(-clamp(lerp(bc[0], x + SQ / 2, hl.w), bc[0]), -clamp(lerp(bc[1], y + SQ / 2, hl.w), bc[1]));
+  if (hl.k >= 0) { // highlight 착지 순간 화면 흔들림
+    const hd = t - times[hl.k];
+    if (hd >= 0 && hd < 0.35) { const a = 14 * (1 - hd / 0.35) ** 2; ctx.translate(a * Math.sin(hd * 90), a * Math.cos(hd * 70)); }
   }
+  const half = 4 * SQ / cam.s;
+  const clamp = (v, c) => Math.min(c + 4 * SQ - half, Math.max(c - 4 * SQ + half, v)); // 확대해도 보드 밖이 보이지 않게
+  ctx.translate(BC[0], BC[1]); ctx.scale(cam.s, cam.s); ctx.translate(-clamp(cam.x, BC[0]), -clamp(cam.y, BC[1]));
+
   for (let f = 0; f < 8; f++) for (let r = 0; r < 8; r++) {
     const sq = 'abcdefgh'[f] + (r + 1), [x, y] = sqXY(sq), light = (f + r) % 2 === 1;
     ctx.fillStyle = light ? '#e8dcc4' : '#a07850'; ctx.fillRect(x, y, SQ, SQ);
@@ -261,35 +306,90 @@ function render(t) {
     if (y === BOARD_Y + 7 * SQ) { ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('abcdefgh'[f], x + SQ - 6, y + SQ - 4); }
   }
 
-  // 움직이는 중이면: 착지 후 보드를 그리되 움직이는 기물은 출발→도착 사이에 그림
+  if (landed && /[+#]/.test(landed.move.san)) { // 체크: 킹 칸에 빨간 빛이 맥박처럼
+    const [x, y] = sqCenter(kingOf(landed.move.color === 'w' ? 'b' : 'w'));
+    const a = mate ? 0.8 : 0.55 + 0.25 * Math.sin(d * Math.PI * 4);
+    const g = ctx.createRadialGradient(x, y, SQ * 0.1, x, y, SQ * 0.8);
+    g.addColorStop(0, `rgba(255,40,40,${a})`); g.addColorStop(1, 'rgba(255,40,40,0)');
+    ctx.fillStyle = g; ctx.fillRect(x - SQ, y - SQ, SQ * 2, SQ * 2);
+  }
+
   const hide = new Set(), anims = [];
   if (moving) {
     const before = fenBoard(moving.before), rank = moving.to[1];
     hide.add(moving.to); anims.push([before[moving.from], moving.from, moving.to]);
     if (moving.isKingsideCastle()) { hide.add('f' + rank); anims.push([before['h' + rank], 'h' + rank, 'f' + rank]); }
     if (moving.isQueensideCastle()) { hide.add('d' + rank); anims.push([before['a' + rank], 'a' + rank, 'd' + rank]); }
-    if (moving.captured) {
+    if (moving.captured) { // 잡힐 기물은 부딪힐 때까지 제자리에
       const cap = moving.isEnPassant() ? moving.to[0] + moving.from[1] : moving.to;
-      const [x, y] = sqXY(cap); drawPiece(before[cap], x, y, 1 - p);
+      const [x, y] = sqXY(cap); drawPiece(before[cap], x, y);
     }
   }
+  let mateKing = null;
+  if (mate) { mateKing = kingOf(landed.move.color === 'w' ? 'b' : 'w'); hide.add(mateKing); }
+  if (landed && d < 0.15) hide.add(landed.move.to); // 착지 직후 살짝 눌리는 기물은 따로 그림
   for (const sq in board) if (!hide.has(sq)) { const [x, y] = sqXY(sq); drawPiece(board[sq], x, y); }
-  for (const [code, a, b] of anims) {
-    const [x0, y0] = sqXY(a), [x1, y1] = sqXY(b);
-    drawPiece(code, lerp(x0, x1, p), lerp(y0, y1, p));
+  if (landed && d < 0.15) { const [x, y] = sqXY(landed.move.to); drawPiece(board[landed.move.to], x, y, { scale: 1 + 0.08 * Math.sin(Math.PI * d / 0.15), pivot: 0.9 }); }
+  if (mateKing) { // 체크메이트: 킹이 쓰러짐
+    const [x, y] = sqXY(mateKing);
+    drawPiece(board[mateKing], x, y, { rot: 1.35 * easeOutBack((d - 0.25) / 0.6), pivot: 0.9 });
+  }
+  if (landed && landed.move.captured && d < 0.45) { // 잡힌 기물이 튕겨 나감
+    const m = landed.move, cap = m.isEnPassant() ? m.to[0] + m.from[1] : m.to, e = easeOut(d / 0.45);
+    const [x0, y0] = sqCenter(m.from), [x1, y1] = sqCenter(m.to), len = Math.hypot(x1 - x0, y1 - y0) || 1;
+    const [x, y] = sqXY(cap), dx = (x1 - x0) / len, dy = (y1 - y0) / len;
+    drawPiece(fenBoard(m.before)[cap], x + dx * SQ * 1.1 * e, y + dy * SQ * 1.1 * e - SQ * 0.6 * Math.sin(Math.PI * e),
+      { alpha: 1 - e, rot: (dx >= 0 ? 1 : -1) * 2.2 * e, scale: 1 - 0.3 * e });
+  }
+  for (const [code, a, b] of anims) { // 들어 올렸다가 내려놓기 + 그림자
+    const [x0, y0] = sqXY(a), [x1, y1] = sqXY(b), q = smooth(p), lift = Math.sin(Math.PI * clamp01(p));
+    const x = lerp(x0, x1, q), y = lerp(y0, y1, q);
+    ctx.fillStyle = `rgba(0,0,0,${0.3 * lift})`;
+    ctx.beginPath(); ctx.ellipse(x + SQ / 2, y + SQ * 0.88, SQ * 0.32, SQ * 0.09, 0, 0, Math.PI * 2); ctx.fill();
+    drawPiece(code, x, y - SQ * 0.18 * lift, { scale: 1 + 0.15 * lift });
   }
 
-  if (!moving && i >= 0) {
-    const m = shown[i], d = t - times[i];
+  if (hl.w > 0) { // highlight: 도착 칸만 남기고 주변을 어둡게
+    const [x, y] = sqCenter(hl.sq), g = ctx.createRadialGradient(x, y, SQ * 0.75, x, y, SQ * 2.2);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${0.6 * hl.w})`);
+    ctx.fillStyle = g; ctx.fillRect(-W, BOARD_Y - H, W * 3, H * 3);
+  }
+
+  if (landed) {
+    const m = landed, [cx, cy] = sqCenter(m.move.to);
     if (m.tags.highlight && d < 0.4) { // 착지 순간 번쩍임
       const [x, y] = sqXY(m.move.to); ctx.fillStyle = `rgba(255,255,255,${0.6 * (1 - d / 0.4)})`; ctx.fillRect(x, y, SQ, SQ);
     }
-    if (m.tags.cls) {
-      const pop = d < 0.2 ? Math.sin(d / 0.2 * Math.PI / 2) * 1.15 : 1; // 튀어나오는 효과
-      drawBadge(m.tags.cls, m.move.to, pop * (1 + 0.8 * (hl.k === i ? hl.w : 0)));
+    if (m.tags.cls === '!!' && d < 0.9) { // 묘수: 빛 파티클
+      const e = easeOut(d / 0.9);
+      for (let k = 0; k < 28; k++) {
+        const ang = hash(k * 3 + 1) * Math.PI * 2, dist = (0.5 + hash(k * 3 + 2)) * SQ * 1.6 * e;
+        ctx.fillStyle = ['#ffffff', '#5ff2d4', '#ffd75e'][k % 3];
+        ctx.globalAlpha = 1 - d / 0.9;
+        ctx.beginPath(); ctx.arc(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist, (4 + 6 * hash(k * 3 + 3)) * (1 - e * 0.6), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (m.tags.cls) { // 아이콘: 회전하며 튕겨 나옴
+      const k = clamp01(d / 0.35);
+      drawBadge(m.tags.cls, m.move.to, easeOutBack(k) * (1 + 0.8 * (hl.k === i ? hl.w : 0)), -0.6 * (1 - k));
     }
   }
   ctx.restore();
+
+  if (mate) { // 체크메이트: 화면 어둡게 + 문구
+    const dim = clamp01((d - 0.6) / 0.4), pop = easeOutBack((d - 0.7) / 0.45);
+    ctx.fillStyle = `rgba(0,0,0,${0.55 * dim})`; ctx.fillRect(0, 0, W, H);
+    if (pop > 0) {
+      const won = landed.move.color === 'w' ? h.White || '백' : h.Black || '흑';
+      ctx.save(); ctx.translate(W / 2, BC[1]); ctx.scale(pop, pop);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.shadowColor = 'rgba(255,60,60,0.9)'; ctx.shadowBlur = 40;
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 140px sans-serif'; ctx.fillText('CHECKMATE', 0, -40);
+      ctx.shadowBlur = 0; ctx.font = 'bold 56px sans-serif'; ctx.fillStyle = '#ffd75e'; ctx.fillText(`${won} 승리`, 0, 80);
+      ctx.restore();
+    }
+  }
 }
 
 // ---------- 재생 / 녹화 ----------
