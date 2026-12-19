@@ -31,7 +31,7 @@
 1. e4 {pace(0.5)} e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6 7. Qb3 Qe7
 8. Nc3 c6 9. Bg5 b5 10. Nxb5 {Be songtime(00:12)} cxb5 11. Bxb5+ {pace(1)} Nbd7
 12. O-O-O Rd8 13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7
-16. Qb8+ {!! highlight songtime(00:24)} Nxb8 {Fo} 17. Rd8# {Be end songtime(00:26)} 1-0</textarea></label>
+16. Qb8+ {!! highlight songtime(00:24)} Nxb8 {Fo} 17. Rd8# {Be end songtime(00:28)} 1-0</textarea></label>
   <details id="help" open>
     <summary>주석 사용법</summary>
     <p>수 바로 뒤의 <code>{ }</code> 안에 띄어쓰기로 여러 개 씁니다. 예: <code>Qb8+ {!! highlight songtime(00:24)}</code></p>
@@ -253,16 +253,84 @@ function drawBadge(code, sq, size, rot) {
   ctx.restore();
 }
 
-// highlight 연출: 착지 0.6초 전부터 확대, 1.0초 유지, 0.6초 동안 복귀
+// highlight 세기 w(0~1): 착지 0.6초 전부터 올라가고, 다음 수가 출발할 때까지 유지(마지막 수면 끝까지).
+// 다음 수 출발 0.35초 전부터 풀림. d = 착지 후 경과 시간
 function highlightAt(t) {
-  let best = { w: 0, sq: null, k: -1 };
+  let best = { w: 0, sq: null, k: -1, d: 0 };
   tl.shown.forEach((m, k) => {
     if (!m.tags.highlight) return;
-    const d = t - tl.times[k];
-    const w = d < -0.1 ? smooth((d + 0.6) / 0.5) : smooth(1 - (d - 1.0) / 0.6);
-    if (w > best.w) best = { w, sq: m.move.to, k };
+    const d = t - tl.times[k], end = k + 1 < tl.times.length ? tl.times[k + 1] - moveDur(k + 1) : Infinity;
+    const w = d < -0.1 ? smooth((d + 0.6) / 0.5) : smooth((end - t) / 0.35);
+    if (w > best.w) best = { w, sq: m.move.to, k, d };
   });
   return best;
+}
+
+// highlight 화면 효과(카메라 좌표계 안): 어둡게, 빨려드는 불꽃, 빛줄기, 빛나는 기물, 충격파, 폭발 불꽃, 색종이, 불씨
+function drawHighlightFX(hl, t, board, pieceScale) {
+  const [cx, cy] = sqCenter(hl.sq), d = hl.d, w = hl.w;
+  const g = ctx.createRadialGradient(cx, cy, SQ * 0.9, cx, cy, SQ * 2.6); // 주변 어둡게
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${0.78 * w})`);
+  ctx.fillStyle = g; ctx.fillRect(-W, BOARD_Y - H, W * 3, H * 3);
+  if (d < 0) { // 착지 직전: 불꽃이 칸으로 빨려 들어감
+    const e = clamp01((d + 0.6) / 0.6);
+    for (let k = 0; k < 36; k++) {
+      const ang = hash(k + 101) * Math.PI * 2, r = SQ * (1 + 2 * hash(k + 202)) * (1 - e);
+      ctx.fillStyle = `rgba(255,230,150,${e})`;
+      ctx.beginPath(); ctx.arc(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, 3 + 4 * e, 0, Math.PI * 2); ctx.fill();
+    }
+    return;
+  }
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const rays = ctx.createRadialGradient(cx, cy, SQ * 0.3, cx, cy, SQ * 4.5); // 회전하는 빛줄기
+  rays.addColorStop(0, `rgba(255,215,110,${0.55 * w})`); rays.addColorStop(1, 'rgba(255,215,110,0)');
+  ctx.fillStyle = rays;
+  for (let k = 0; k < 14; k++) {
+    const a0 = d * 0.7 + k * Math.PI / 7;
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, SQ * 4.5, a0, a0 + 0.13 + 0.04 * Math.sin(d * 3 + k)); ctx.closePath(); ctx.fill();
+  }
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, SQ * (1.1 + 0.15 * Math.sin(d * 6))); // 맥박 치는 후광
+  glow.addColorStop(0, `rgba(255,240,190,${0.7 * w})`); glow.addColorStop(1, 'rgba(255,240,190,0)');
+  ctx.fillStyle = glow; ctx.fillRect(cx - SQ * 2, cy - SQ * 2, SQ * 4, SQ * 4);
+  ctx.restore();
+  const code = board[hl.sq]; // 빛줄기 위로 기물을 빛나게 다시 그림
+  if (code) {
+    const [x, y] = sqXY(hl.sq);
+    ctx.save(); ctx.shadowColor = 'rgba(255,210,90,1)'; ctx.shadowBlur = 50 * w;
+    drawPiece(code, x, y, { scale: pieceScale, pivot: 0.9 }); ctx.restore();
+  }
+  for (const dd of [d, d - 0.12]) if (dd >= 0 && dd < 0.6) { // 충격파 두 겹
+    ctx.strokeStyle = `rgba(255,245,210,${1 - dd / 0.6})`; ctx.lineWidth = 22 * (1 - dd / 0.6);
+    ctx.beginPath(); ctx.arc(cx, cy, SQ * 3.8 * easeOut(dd / 0.6), 0, Math.PI * 2); ctx.stroke();
+  }
+  const COLORS = ['#ffffff', '#ffd75e', '#ff8a3d', '#5ff2d4', '#ff5fa2'];
+  if (d < 1.3) { // 폭발 불꽃: 꼬리 달린 선
+    ctx.lineCap = 'round';
+    const pos = (k, u) => { const ang = hash(k * 7 + 1) * Math.PI * 2, v = SQ * (3 + 6 * hash(k * 7 + 2)), dr = v / 3 * (1 - Math.exp(-3 * u));
+      return [cx + Math.cos(ang) * dr, cy + Math.sin(ang) * dr + SQ * 1.2 * u * u]; };
+    for (let k = 0; k < 110; k++) {
+      const [x0, y0] = pos(k, Math.max(0, d - 0.06)), [x1, y1] = pos(k, d), life = 1 - d / 1.3;
+      ctx.strokeStyle = COLORS[k % COLORS.length]; ctx.globalAlpha = life; ctx.lineWidth = (3 + 5 * hash(k * 7 + 3)) * life;
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  for (let k = 0; k < 60; k++) { // 색종이: 위로 터졌다가 천천히 떨어짐
+    const life = clamp01(1 - (d - 2.5) / 0.6) * w;
+    if (life <= 0) break;
+    const vx = (hash(k * 5 + 1) - 0.5) * SQ * 5, vy = -SQ * (2 + 3 * hash(k * 5 + 2)), dr = 1 - Math.exp(-2.5 * d);
+    const x = cx + vx / 2.5 * dr + Math.sin(d * 3 + k) * SQ * 0.15, y = cy + vy / 2.5 * dr + SQ * 0.9 * d * d;
+    ctx.save(); ctx.globalAlpha = life; ctx.translate(x, y); ctx.rotate(d * (3 + 4 * hash(k * 5 + 3)) + k);
+    ctx.fillStyle = COLORS[(k + 1) % COLORS.length]; ctx.fillRect(-9, -5, 18, 10 * Math.abs(Math.cos(d * 5 + k)) + 2);
+    ctx.restore();
+  }
+  for (let k = 0; k < 30; k++) { // 불씨: 계속 피어오름
+    const L = 1.6, age = (d + hash(k * 3 + 9) * L) % L;
+    const x = cx + (hash(k * 3 + 10) - 0.5) * SQ * 1.2 + Math.sin(age * 4 + k) * SQ * 0.12, y = cy + SQ * 0.3 - age * SQ * 1.4;
+    ctx.fillStyle = `rgba(255,${180 + 60 * hash(k)},90,${(1 - age / L) * w})`;
+    ctx.beginPath(); ctx.arc(x, y, 3 + 4 * hash(k * 3 + 11), 0, Math.PI * 2); ctx.fill();
+  }
 }
 
 // 수 하나를 담는 화면: 출발·도착 칸(체크면 상대 킹까지)이 모두 보이게 가운데와 배율을 정함
@@ -292,7 +360,7 @@ function camera(t) {
   const hl = highlightAt(t);
   if (hl.w > 0) {
     const [x, y] = sqCenter(hl.sq);
-    cam = { x: lerp(cam.x, x, hl.w), y: lerp(cam.y, y, hl.w), s: cam.s * (1 + 0.5 * hl.w) };
+    cam = { x: lerp(cam.x, x, hl.w), y: lerp(cam.y, y, hl.w), s: cam.s * (1 + 0.8 * hl.w) };
   }
   // 박자: 기물 쪽으로 확대된 만큼만 박마다 살짝 당겼다 풀기(마디 첫 박은 더 세게). 보드 전체 화면에선 없음
   if (tl.beatPeriod) {
@@ -328,9 +396,8 @@ function render(t) {
   const cam = camera(t), hl = cam.hl;
   ctx.save();
   ctx.beginPath(); ctx.rect(0, BOARD_Y - 40, W, 8 * SQ + 80); ctx.clip();
-  if (hl.k >= 0) { // highlight 착지 순간 화면 흔들림
-    const hd = t - times[hl.k];
-    if (hd >= 0 && hd < 0.35) { const a = 14 * (1 - hd / 0.35) ** 2; ctx.translate(a * Math.sin(hd * 90), a * Math.cos(hd * 70)); }
+  if (hl.k >= 0 && hl.d >= 0 && hl.d < 0.6) { // highlight 착지 순간 크게 흔들림
+    const a = 34 * (1 - hl.d / 0.6) ** 2; ctx.translate(a * Math.sin(hl.d * 90), a * Math.cos(hl.d * 70));
   }
   const half = 4 * SQ / cam.s;
   const clamp = (v, c) => Math.min(c + 4 * SQ - half, Math.max(c - 4 * SQ + half, v)); // 확대해도 보드 밖이 보이지 않게
@@ -388,11 +455,7 @@ function render(t) {
     drawPiece(code, x, y - SQ * 0.12 * lift, { scale: 1 + 0.08 * lift });
   }
 
-  if (hl.w > 0) { // highlight: 도착 칸만 남기고 주변을 어둡게
-    const [x, y] = sqCenter(hl.sq), g = ctx.createRadialGradient(x, y, SQ * 0.75, x, y, SQ * 2.2);
-    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${0.6 * hl.w})`);
-    ctx.fillStyle = g; ctx.fillRect(-W, BOARD_Y - H, W * 3, H * 3);
-  }
+  if (hl.w > 0) drawHighlightFX(hl, t, moving ? {} : board, landed && d < 0.2 ? 1 + 0.04 * Math.sin(Math.PI * d / 0.2) : 1);
 
   if (landed) {
     const m = landed, [cx, cy] = sqCenter(m.move.to);
@@ -411,10 +474,16 @@ function render(t) {
     }
     if (m.tags.cls) { // 아이콘: 회전하며 튕겨 나옴
       const k = clamp01(d / 0.35);
-      drawBadge(m.tags.cls, m.move.to, easeOutBack(k) * (1 + 0.8 * (hl.k === i ? hl.w : 0)), -0.6 * (1 - k));
+      drawBadge(m.tags.cls, m.move.to, easeOutBack(k) * (1 + (hl.k === i ? hl.w * (1.2 + 0.1 * Math.sin(d * 6)) : 0)), -0.6 * (1 - k));
     }
   }
   ctx.restore();
+  if (hl.k >= 0 && hl.d >= 0 && hl.d < 0.35) { // highlight 착지: 화면 전체 섬광 + 좌우로 갈라지는 잔상
+    const e = 1 - hl.d / 0.35;
+    ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.globalAlpha = 0.45 * e;
+    ctx.drawImage(cv, 18 * e, 0); ctx.drawImage(cv, -18 * e, 0); ctx.restore();
+    ctx.fillStyle = `rgba(255,250,235,${0.85 * e * e})`; ctx.fillRect(0, 0, W, H);
+  }
 }
 
 // ---------- 재생 / 녹화 ----------
