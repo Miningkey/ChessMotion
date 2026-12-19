@@ -66,7 +66,7 @@ import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.4.0/dist/esm/ches
 const W = 1080, H = 1920, SQ = 135, BOARD_Y = 420;
 const STEP = 0.6;   // 기본 수 간격(초)
 const OUTRO = 2.0;  // 마지막 수 뒤 유지 시간
-const ANIM = 0.25;  // 기물 이동 시간: 수가 "나오는 시간"에 착지하도록 그 전에 출발
+const ANIM = 0.4;   // 기물 이동 시간: 수가 "나오는 시간"에 착지하도록 그 전에 출발
 const FADE = 1.5;   // 음악 페이드아웃
 // PGN 표기 → 아이콘 파일 이름
 const CLASS_LABELS = {
@@ -206,6 +206,7 @@ const lerp = (a, b, p) => a + (b - a) * p;
 const clamp01 = x => Math.min(1, Math.max(0, x));
 const easeOutBack = x => { x = clamp01(x) - 1; return 1 + 2.7 * x * x * x + 1.7 * x * x; };
 const easeOut = x => 1 - (1 - clamp01(x)) ** 3;
+const easeInOut = x => { x = clamp01(x); return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2; };
 const hash = n => { const s = Math.sin(n * 12.9898) * 43758.5453; return s - Math.floor(s); }; // 같은 시간이면 항상 같은 화면(되감기·녹화용)
 const sqCenter = sq => { const [x, y] = sqXY(sq); return [x + SQ / 2, y + SQ / 2]; };
 const BC = [W / 2, BOARD_Y + 4 * SQ]; // 보드 중심
@@ -249,24 +250,30 @@ function frameMove(m) {
   return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: Math.max(1, Math.min(FOLLOW_ZOOM, 8 / (span + 3))) };
 }
 
-// 카메라: 처음엔 보드 전체, 수마다 출발 직전 0.5초 안에 다음 수 쪽으로 옮겨감
+// 카메라: 처음엔 보드 전체. 수마다 기물이 출발하기 CAM_LEAD초 전에 목표를 다음 수로 바꾸고,
+// 카메라는 스프링처럼 목표를 쫓아감(멈췄다 가는 끊김 없이). 되감기해도 같은 화면이 나오게 매번 0초부터 계산
+const CAM_LEAD = 0.4, CAM_SPRING = 7, CAM_DT = 1 / 120;
 function camera(t) {
-  let cam = { x: BC[0], y: BC[1], s: 1 };
-  for (let i = 0; i < tl.shown.length; i++) {
-    const t1 = tl.times[i] - moveDur(i), t0 = Math.max(i ? tl.times[i - 1] : 0, t1 - 0.5);
-    if (t <= t0) break;
-    const k = smooth((t - t0) / Math.max(0.01, t1 - t0)), f = frameMove(tl.shown[i].move);
-    cam = { x: lerp(cam.x, f.x, k), y: lerp(cam.y, f.y, k), s: lerp(cam.s, f.s, k) };
+  tl.camKeys ??= tl.shown.map((e, i) => ({ t: tl.times[i] - moveDur(i) - CAM_LEAD, ...frameMove(e.move) }));
+  const keys = tl.camKeys, w = CAM_SPRING;
+  const c = { x: BC[0], y: BC[1], s: 1 }, v = { x: 0, y: 0, s: 0 };
+  let goal = { ...c }, j = 0;
+  for (let u = 0; u < t; u += CAM_DT) {
+    while (j < keys.length && u >= keys[j].t) goal = keys[j++];
+    for (const k of ['x', 'y', 's']) { v[k] += (w * w * (goal[k] - c[k]) - 2 * w * v[k]) * CAM_DT; c[k] += v[k] * CAM_DT; }
   }
+  const r = (v, q) => Math.round(v * q) / q; // 멈춘 카메라가 미세하게 떨리지 않게 1/100px 단위로
+  let cam = { x: r(c.x, 100), y: r(c.y, 100), s: Math.max(1, r(c.s, 1e5)) };
   const hl = highlightAt(t);
   if (hl.w > 0) {
     const [x, y] = sqCenter(hl.sq);
     cam = { x: lerp(cam.x, x, hl.w), y: lerp(cam.y, y, hl.w), s: cam.s * (1 + 0.5 * hl.w) };
   }
-  // 박자: 박마다 살짝 당겼다 풀기, 마디 첫 박은 더 세게. 첫 수가 움직이기 전(보드 전체 화면)엔 없음
-  if (tl.beatPeriod && t >= tl.times[0] - moveDur(0)) {
+  // 박자: 기물 쪽으로 확대된 만큼만 박마다 살짝 당겼다 풀기(마디 첫 박은 더 세게). 보드 전체 화면에선 없음
+  if (tl.beatPeriod) {
+    const zoomed = clamp01((cam.s - 1) / (FOLLOW_ZOOM - 1));
     const x = (t - tl.beat0) / tl.beatPeriod, k = Math.floor(x);
-    cam.s *= 1 + (k % 4 === 0 ? 0.06 : 0.035) * Math.exp(-(x - k) * tl.beatPeriod * 8);
+    cam.s *= 1 + zoomed * (k % 4 === 0 ? 0.06 : 0.035) * Math.exp(-(x - k) * tl.beatPeriod * 8);
   }
   return { ...cam, hl };
 }
@@ -334,9 +341,9 @@ function render(t) {
   }
   let mateKing = null;
   if (mate) { mateKing = kingOf(landed.move.color === 'w' ? 'b' : 'w'); hide.add(mateKing); }
-  if (landed && d < 0.15) hide.add(landed.move.to); // 착지 직후 살짝 눌리는 기물은 따로 그림
+  if (landed && d < 0.2) hide.add(landed.move.to); // 착지 직후 살짝 눌리는 기물은 따로 그림
   for (const sq in board) if (!hide.has(sq)) { const [x, y] = sqXY(sq); drawPiece(board[sq], x, y); }
-  if (landed && d < 0.15) { const [x, y] = sqXY(landed.move.to); drawPiece(board[landed.move.to], x, y, { scale: 1 + 0.08 * Math.sin(Math.PI * d / 0.15), pivot: 0.9 }); }
+  if (landed && d < 0.2) { const [x, y] = sqXY(landed.move.to); drawPiece(board[landed.move.to], x, y, { scale: 1 + 0.04 * Math.sin(Math.PI * d / 0.2), pivot: 0.9 }); }
   if (mateKing) { // 체크메이트: 킹이 쓰러짐
     const [x, y] = sqXY(mateKing);
     drawPiece(board[mateKing], x, y, { rot: 1.35 * easeOutBack((d - 0.25) / 0.6), pivot: 0.9 });
@@ -349,11 +356,11 @@ function render(t) {
       { alpha: 1 - e, rot: (dx >= 0 ? 1 : -1) * 2.2 * e, scale: 1 - 0.3 * e });
   }
   for (const [code, a, b] of anims) { // 들어 올렸다가 내려놓기 + 그림자
-    const [x0, y0] = sqXY(a), [x1, y1] = sqXY(b), q = smooth(p), lift = Math.sin(Math.PI * clamp01(p));
+    const [x0, y0] = sqXY(a), [x1, y1] = sqXY(b), q = easeInOut(p), lift = Math.sin(Math.PI * clamp01(p));
     const x = lerp(x0, x1, q), y = lerp(y0, y1, q);
     ctx.fillStyle = `rgba(0,0,0,${0.3 * lift})`;
     ctx.beginPath(); ctx.ellipse(x + SQ / 2, y + SQ * 0.88, SQ * 0.32, SQ * 0.09, 0, 0, Math.PI * 2); ctx.fill();
-    drawPiece(code, x, y - SQ * 0.18 * lift, { scale: 1 + 0.15 * lift });
+    drawPiece(code, x, y - SQ * 0.12 * lift, { scale: 1 + 0.08 * lift });
   }
 
   if (hl.w > 0) { // highlight: 도착 칸만 남기고 주변을 어둡게
@@ -532,7 +539,7 @@ $('render').onclick = async () => {
 
 $('classHelp').innerHTML = Object.entries(CLASS_LABELS).map(([code, label]) =>
   `<li><img src="${DEFAULT_ICONS[CLASSES[code]]}" alt=""><code>${code}</code> ${label}${code === '!!' ? ' (+소리)' : ''}</li>`).join('');
-window.app = { parsePgn, buildTimeline, parseTime }; // 테스트용
+window.app = { parsePgn, buildTimeline, parseTime, camera }; // 테스트용
 await sfxReady;
 apply();
 requestAnimationFrame(frame);
