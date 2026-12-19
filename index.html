@@ -78,6 +78,13 @@ const CLASSES = {
   '!!': 'brilliant', '!': 'great', Be: 'best', Ex: 'excellent', Go: 'good', Bo: 'book',
   Fo: 'forced', Bl: 'blunder', Mi: 'mistake', Ms: 'miss', In: 'inaccuracy',
 };
+// highlight 파티클·칸·경로에 쓰는 평가 색 (평가가 없으면 금색)
+const CLASS_COLORS = {
+  '!!': '#3cc8f0', '!': '#6aa6e0', Be: '#81b64c', Ex: '#81b64c', Go: '#95b776', Bo: '#d5a47d',
+  Fo: '#81b64c', In: '#f7c631', Mi: '#ffa459', Ms: '#ff7769', Bl: '#fa412d',
+};
+const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
+const whiten = (hex, k) => '#' + [1, 3, 5].map(i => Math.round(lerp(parseInt(hex.slice(i, i + 2), 16), 255, k)).toString(16).padStart(2, '0')).join('');
 // 기본 평가 아이콘: icons/ 폴더의 SVG (기물과 같은 이유로 data URL)
 const DEFAULT_ICONS = {
  "best": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iMTAwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCIgY29sb3I9IiM4MWI2NGMiPgo8ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iLjM1Ii8+PHN0b3Agb2Zmc2V0PSIuNTUiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iMCIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPgo8Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI0NSIgZmlsbD0iIzgxYjY0YyIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjUiLz4KPGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNDEiIGZpbGw9InVybCgjZykiLz4KPHBvbHlnb24gcG9pbnRzPSI1MC4wLDI1LjAgNTYuOCw0Mi43IDc1LjcsNDMuNyA2MC45LDU1LjYgNjUuOSw3My44IDUwLjAsNjMuNSAzNC4xLDczLjggMzkuMSw1NS42IDI0LjMsNDMuNyA0My4yLDQyLjciIGZpbGw9IiNmZmYiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+Cjwvc3ZnPgo=",
@@ -261,14 +268,34 @@ function highlightAt(t) {
     if (!m.tags.highlight) return;
     const d = t - tl.times[k], end = k + 1 < tl.times.length ? tl.times[k + 1] - moveDur(k + 1) : Infinity;
     const w = d < -0.1 ? smooth((d + 0.6) / 0.5) : smooth((end - t) / 0.35);
-    if (w > best.w) best = { w, sq: m.move.to, k, d };
+    if (w > best.w) best = { w, sq: m.move.to, k, d, m, col: CLASS_COLORS[m.tags.cls] || '#ffd75e', extra: m.tags.cls === '!!' || m.tags.cls === '!' };
   });
   return best;
 }
 
-// highlight 화면 효과(카메라 좌표계 안): 어둡게, 빨려드는 불꽃, 빛줄기, 빛나는 기물, 충격파, 폭발 불꽃, 색종이, 불씨
+// highlight: 기물이 지나간 경로(반투명)와 도착 칸을 평가 색으로. prog = 기물 이동 진행도(0~1)
+function drawHighlightPath(hl, prog) {
+  if (prog <= 0) return;
+  const m = hl.m.move, [x0, y0] = sqCenter(m.from), [x1, y1] = sqCenter(m.to);
+  const pts = [[x0, y0]];
+  if (m.piece === 'n') pts.push(Math.abs(x1 - x0) > Math.abs(y1 - y0) ? [x1, y0] : [x0, y1]); // 나이트는 ㄱ자(긴 쪽 먼저)
+  pts.push([x1, y1]);
+  let left = prog * pts.slice(1).reduce((L, q, k) => L + Math.hypot(q[0] - pts[k][0], q[1] - pts[k][1]), 0);
+  ctx.save();
+  ctx.strokeStyle = rgba(hl.col, 0.45 * hl.w); ctx.lineWidth = SQ * 0.62; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(x0, y0);
+  for (let k = 1; k < pts.length && left > 0; k++) {
+    const [ax, ay] = pts[k - 1], [bx, by] = pts[k], len = Math.hypot(bx - ax, by - ay), f = Math.min(1, left / len);
+    ctx.lineTo(lerp(ax, bx, f), lerp(ay, by, f)); left -= len;
+  }
+  ctx.stroke();
+  if (prog >= 1) { const [x, y] = sqXY(m.to); ctx.fillStyle = rgba(hl.col, 0.75 * hl.w); ctx.fillRect(x, y, SQ, SQ); }
+  ctx.restore();
+}
+
+// highlight 효과(카메라 좌표계 안): 어둡게, 빨려드는 불꽃, 후광, 빛나는 기물, 충격파, 폭발 불꽃, 불씨, (!!·!) 퍼지는 빛의 원. 색은 평가 색
 function drawHighlightFX(hl, t, board, pieceScale) {
-  const [cx, cy] = sqCenter(hl.sq), d = hl.d, w = hl.w;
+  const [cx, cy] = sqCenter(hl.sq), d = hl.d, w = hl.w, col = hl.col, COLORS = [col, whiten(col, 0.5), '#ffffff'];
   const g = ctx.createRadialGradient(cx, cy, SQ * 0.9, cx, cy, SQ * 2.6); // 주변 어둡게
   g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${0.78 * w})`);
   ctx.fillStyle = g; ctx.fillRect(-W, BOARD_Y - H, W * 3, H * 3);
@@ -276,59 +303,51 @@ function drawHighlightFX(hl, t, board, pieceScale) {
     const e = clamp01((d + 0.6) / 0.6);
     for (let k = 0; k < 36; k++) {
       const ang = hash(k + 101) * Math.PI * 2, r = SQ * (1 + 2 * hash(k + 202)) * (1 - e);
-      ctx.fillStyle = `rgba(255,230,150,${e})`;
+      ctx.fillStyle = rgba(COLORS[k % 3], e);
       ctx.beginPath(); ctx.arc(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r, 3 + 4 * e, 0, Math.PI * 2); ctx.fill();
     }
     return;
   }
   ctx.save(); ctx.globalCompositeOperation = 'lighter';
-  const rays = ctx.createRadialGradient(cx, cy, SQ * 0.3, cx, cy, SQ * 4.5); // 회전하는 빛줄기
-  rays.addColorStop(0, `rgba(255,215,110,${0.55 * w})`); rays.addColorStop(1, 'rgba(255,215,110,0)');
-  ctx.fillStyle = rays;
-  for (let k = 0; k < 14; k++) {
-    const a0 = d * 0.7 + k * Math.PI / 7;
-    ctx.beginPath(); ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, SQ * 4.5, a0, a0 + 0.13 + 0.04 * Math.sin(d * 3 + k)); ctx.closePath(); ctx.fill();
-  }
   const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, SQ * (1.1 + 0.15 * Math.sin(d * 6))); // 맥박 치는 후광
-  glow.addColorStop(0, `rgba(255,240,190,${0.7 * w})`); glow.addColorStop(1, 'rgba(255,240,190,0)');
+  glow.addColorStop(0, rgba(col, 0.7 * w)); glow.addColorStop(1, rgba(col, 0));
   ctx.fillStyle = glow; ctx.fillRect(cx - SQ * 2, cy - SQ * 2, SQ * 4, SQ * 4);
+  if (hl.extra) { // !!·!: 기물에서 빛나는 원이 계속 뿜어져 나옴(박마다, BPM이 없으면 0.5초마다). 커질수록 선이 얇아짐
+    const L = 1.4, period = tl.beatPeriod || 0.5, land = tl.times[hl.k], base = tl.beatPeriod ? tl.beat0 : land;
+    ctx.shadowColor = col; ctx.shadowBlur = 30;
+    for (let n = Math.floor((t - base) / period); ; n--) {
+      const born = base + n * period, a = t - born;
+      if (a >= L || born < land - 1e-6) break;
+      ctx.strokeStyle = rgba(whiten(col, 0.3), (1 - a / L) * w); ctx.lineWidth = 1 + 16 * (1 - a / L) ** 1.5;
+      ctx.beginPath(); ctx.arc(cx, cy, SQ * (0.45 + 3.2 * easeOut(a / L)), 0, Math.PI * 2); ctx.stroke();
+    }
+  }
   ctx.restore();
-  const code = board[hl.sq]; // 빛줄기 위로 기물을 빛나게 다시 그림
+  const code = board[hl.sq]; // 기물을 평가 색으로 빛나게 다시 그림
   if (code) {
     const [x, y] = sqXY(hl.sq);
-    ctx.save(); ctx.shadowColor = 'rgba(255,210,90,1)'; ctx.shadowBlur = 50 * w;
+    ctx.save(); ctx.shadowColor = col; ctx.shadowBlur = 50 * w;
     drawPiece(code, x, y, { scale: pieceScale, pivot: 0.9 }); ctx.restore();
   }
   for (const dd of [d, d - 0.12]) if (dd >= 0 && dd < 0.6) { // 충격파 두 겹
-    ctx.strokeStyle = `rgba(255,245,210,${1 - dd / 0.6})`; ctx.lineWidth = 22 * (1 - dd / 0.6);
+    ctx.strokeStyle = rgba(whiten(col, 0.4), 1 - dd / 0.6); ctx.lineWidth = 22 * (1 - dd / 0.6);
     ctx.beginPath(); ctx.arc(cx, cy, SQ * 3.8 * easeOut(dd / 0.6), 0, Math.PI * 2); ctx.stroke();
   }
-  const COLORS = ['#ffffff', '#ffd75e', '#ff8a3d', '#5ff2d4', '#ff5fa2'];
   if (d < 1.3) { // 폭발 불꽃: 꼬리 달린 선
     ctx.lineCap = 'round';
     const pos = (k, u) => { const ang = hash(k * 7 + 1) * Math.PI * 2, v = SQ * (3 + 6 * hash(k * 7 + 2)), dr = v / 3 * (1 - Math.exp(-3 * u));
       return [cx + Math.cos(ang) * dr, cy + Math.sin(ang) * dr + SQ * 1.2 * u * u]; };
     for (let k = 0; k < 110; k++) {
       const [x0, y0] = pos(k, Math.max(0, d - 0.06)), [x1, y1] = pos(k, d), life = 1 - d / 1.3;
-      ctx.strokeStyle = COLORS[k % COLORS.length]; ctx.globalAlpha = life; ctx.lineWidth = (3 + 5 * hash(k * 7 + 3)) * life;
+      ctx.strokeStyle = COLORS[k % 3]; ctx.globalAlpha = life; ctx.lineWidth = (3 + 5 * hash(k * 7 + 3)) * life;
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
     }
     ctx.globalAlpha = 1;
   }
-  for (let k = 0; k < 60; k++) { // 색종이: 위로 터졌다가 천천히 떨어짐
-    const life = clamp01(1 - (d - 2.5) / 0.6) * w;
-    if (life <= 0) break;
-    const vx = (hash(k * 5 + 1) - 0.5) * SQ * 5, vy = -SQ * (2 + 3 * hash(k * 5 + 2)), dr = 1 - Math.exp(-2.5 * d);
-    const x = cx + vx / 2.5 * dr + Math.sin(d * 3 + k) * SQ * 0.15, y = cy + vy / 2.5 * dr + SQ * 0.9 * d * d;
-    ctx.save(); ctx.globalAlpha = life; ctx.translate(x, y); ctx.rotate(d * (3 + 4 * hash(k * 5 + 3)) + k);
-    ctx.fillStyle = COLORS[(k + 1) % COLORS.length]; ctx.fillRect(-9, -5, 18, 10 * Math.abs(Math.cos(d * 5 + k)) + 2);
-    ctx.restore();
-  }
   for (let k = 0; k < 30; k++) { // 불씨: 계속 피어오름
     const L = 1.6, age = (d + hash(k * 3 + 9) * L) % L;
     const x = cx + (hash(k * 3 + 10) - 0.5) * SQ * 1.2 + Math.sin(age * 4 + k) * SQ * 0.12, y = cy + SQ * 0.3 - age * SQ * 1.4;
-    ctx.fillStyle = `rgba(255,${180 + 60 * hash(k)},90,${(1 - age / L) * w})`;
+    ctx.fillStyle = rgba(COLORS[k % 2], (1 - age / L) * w);
     ctx.beginPath(); ctx.arc(x, y, 3 + 4 * hash(k * 3 + 11), 0, Math.PI * 2); ctx.fill();
   }
 }
@@ -367,8 +386,10 @@ function camera(t) {
     const zoomed = clamp01((cam.s - 1) / (FOLLOW_ZOOM - 1));
     const x = (t - tl.beat0) / tl.beatPeriod, k = Math.floor(x);
     cam.s *= 1 + zoomed * (k % 4 === 0 ? 0.06 : 0.035) * Math.exp(-(x - k) * tl.beatPeriod * 8);
+    // !!·! highlight: 박마다 시계·반시계로 10도씩 번갈아 둠칫(박 직후 빠르게 넘어감)
+    if (hl.w > 0 && hl.extra) { const dir = k % 2 ? -1 : 1; cam.rot = (10 * Math.PI / 180) * hl.w * dir * (2 * easeOut((x - k) / 0.35) - 1); }
   }
-  return { ...cam, hl };
+  return { rot: 0, ...cam, hl };
 }
 
 function render(t) {
@@ -399,9 +420,9 @@ function render(t) {
   if (hl.k >= 0 && hl.d >= 0 && hl.d < 0.6) { // highlight 착지 순간 크게 흔들림
     const a = 34 * (1 - hl.d / 0.6) ** 2; ctx.translate(a * Math.sin(hl.d * 90), a * Math.cos(hl.d * 70));
   }
-  const half = 4 * SQ / cam.s;
-  const clamp = (v, c) => Math.min(c + 4 * SQ - half, Math.max(c - 4 * SQ + half, v)); // 확대해도 보드 밖이 보이지 않게
-  ctx.translate(BC[0], BC[1]); ctx.scale(cam.s, cam.s); ctx.translate(-clamp(cam.x, BC[0]), -clamp(cam.y, BC[1]));
+  const half = 4 * SQ / cam.s * (Math.cos(cam.rot) + Math.abs(Math.sin(cam.rot))); // 회전하면 모서리까지 덮어야 함
+  const clamp = (v, c) => half >= 4 * SQ ? c : Math.min(c + 4 * SQ - half, Math.max(c - 4 * SQ + half, v)); // 확대해도 보드 밖이 보이지 않게
+  ctx.translate(BC[0], BC[1]); ctx.rotate(cam.rot); ctx.scale(cam.s, cam.s); ctx.translate(-clamp(cam.x, BC[0]), -clamp(cam.y, BC[1]));
 
   for (let f = 0; f < 8; f++) for (let r = 0; r < 8; r++) {
     const sq = 'abcdefgh'[f] + (r + 1), [x, y] = sqXY(sq), light = (f + r) % 2 === 1;
@@ -411,6 +432,8 @@ function render(t) {
     if (x === 0) { ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(r + 1, x + 6, y + 6); }
     if (y === BOARD_Y + 7 * SQ) { ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('abcdefgh'[f], x + SQ - 6, y + SQ - 4); }
   }
+
+  if (hl.w > 0) drawHighlightPath(hl, moving === hl.m.move ? easeInOut(p) : hl.d >= 0 ? 1 : 0);
 
   if (landed && /[+#]/.test(landed.move.san)) { // 체크: 킹 칸에 빨간 빛이 맥박처럼
     const [x, y] = sqCenter(kingOf(landed.move.color === 'w' ? 'b' : 'w'));
@@ -466,7 +489,7 @@ function render(t) {
       const e = easeOut(d / 0.9);
       for (let k = 0; k < 28; k++) {
         const ang = hash(k * 3 + 1) * Math.PI * 2, dist = (0.5 + hash(k * 3 + 2)) * SQ * 1.6 * e;
-        ctx.fillStyle = ['#ffffff', '#5ff2d4', '#ffd75e'][k % 3];
+        ctx.fillStyle = ['#ffffff', CLASS_COLORS['!!'], whiten(CLASS_COLORS['!!'], 0.5)][k % 3];
         ctx.globalAlpha = 1 - d / 0.9;
         ctx.beginPath(); ctx.arc(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist, (4 + 6 * hash(k * 3 + 3)) * (1 - e * 0.6), 0, Math.PI * 2); ctx.fill();
       }
