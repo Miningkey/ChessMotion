@@ -41,12 +41,14 @@
       <dt><code>highlight</code></dt><dd>이 수의 도착 칸으로 확대하고, 착지할 때 번쩍이며 평가 아이콘을 크게 보여줍니다.</dd>
       <dt><code>songtime(01:08)</code></dt><dd>노래의 이 시간에 기물이 착지합니다. <code>01:08.5</code>처럼 소수점도 됩니다. 사이의 수는 같은 간격으로 나누고, 처음과 끝 바깥은 0.6초 간격입니다. 뒤로 갈수록 커야 합니다.</dd>
     </dl>
+    <p><b>BPM</b>을 넣으면 박마다 카메라가 살짝 당겼다 풀립니다(4박마다 더 세게). 박의 기준은 <b>첫 번째 songtime 수</b>이며 그 수를 마디 첫 박으로 봅니다. 그러니 첫 songtime은 박에 맞춰 찍어주세요. songtime이 없으면 영상 0초가 기준입니다.</p>
     <p>평가 아이콘 (도착 칸 오른쪽 위에 표시):</p>
     <ul id="classHelp"></ul>
     <p>머리말 <code>[White "…"]</code> <code>[Black "…"]</code> <code>[WhiteElo "…"]</code> <code>[BlackElo "…"]</code>는 화면 위쪽 이름으로 나옵니다. 변화수 <code>( )</code>는 무시합니다.</p>
   </details>
   <label>음악 파일 <input type="file" id="music" accept="audio/*"></label>
   <label>음악 시작 시간 (영상 0초 = 노래의 이 지점, 예: 01:08) <input id="musicStart" value="00:00"></label>
+  <label>BPM (비우면 박자 연출 없음) <input id="bpm" type="number" min="40" max="300" step="0.1" placeholder="예: 120"></label>
   <label class="row"><input type="checkbox" id="flip"> 흑 기준으로 보기</label>
   <label>음원 볼륨 <span class="vol"><input type="range" id="musicVol" min="0" max="100" value="100"><output>100%</output></span></label>
   <label>효과음 볼륨 <span class="vol"><input type="range" id="sfxVol" min="0" max="100" value="100"><output>100%</output></span></label>
@@ -261,6 +263,11 @@ function camera(t) {
     const [x, y] = sqCenter(hl.sq);
     cam = { x: lerp(cam.x, x, hl.w), y: lerp(cam.y, y, hl.w), s: cam.s * (1 + 0.5 * hl.w) };
   }
+  // 박자: 박마다 살짝 당겼다 풀기, 마디 첫 박은 더 세게. 첫 수가 움직이기 전(보드 전체 화면)엔 없음
+  if (tl.beatPeriod && t >= tl.times[0] - moveDur(0)) {
+    const x = (t - tl.beat0) / tl.beatPeriod, k = Math.floor(x);
+    cam.s *= 1 + (k % 4 === 0 ? 0.06 : 0.035) * Math.exp(-(x - k) * tl.beatPeriod * 8);
+  }
   return { ...cam, hl };
 }
 
@@ -376,20 +383,6 @@ function render(t) {
     }
   }
   ctx.restore();
-
-  if (mate) { // 체크메이트: 화면 어둡게 + 문구
-    const dim = clamp01((d - 0.6) / 0.4), pop = easeOutBack((d - 0.7) / 0.45);
-    ctx.fillStyle = `rgba(0,0,0,${0.55 * dim})`; ctx.fillRect(0, 0, W, H);
-    if (pop > 0) {
-      const won = landed.move.color === 'w' ? h.White || '백' : h.Black || '흑';
-      ctx.save(); ctx.translate(W / 2, BC[1]); ctx.scale(pop, pop);
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.shadowColor = 'rgba(255,60,60,0.9)'; ctx.shadowBlur = 40;
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 140px sans-serif'; ctx.fillText('CHECKMATE', 0, -40);
-      ctx.shadowBlur = 0; ctx.font = 'bold 56px sans-serif'; ctx.fillStyle = '#ffd75e'; ctx.fillText(`${won} 승리`, 0, 80);
-      ctx.restore();
-    }
-  }
 }
 
 // ---------- 재생 / 녹화 ----------
@@ -487,12 +480,18 @@ function apply() {
   const msg = $('msg');
   try {
     if (playing) pause();
-    musicStart = parseTime($('musicStart').value);
-    flip = $('flip').checked;
-    game = parsePgn($('pgn').value);
-    tl = buildTimeline(game.moves, musicStart);
-    const endT = tl.times.at(-1); // 체크메이트로 끝나면 체크메이트 소리가 끝날 때까지 마지막 화면 유지
-    if (tl.shown.at(-1).move.san.includes('#') && sfx.checkmate) tl.duration = Math.max(tl.duration, endT + sfx.checkmate.duration);
+    // 전부 검증한 뒤에 한꺼번에 바꿈: 중간에 오류가 나면 이전 영상이 그대로 남도록
+    const start = parseTime($('musicStart').value), g = parsePgn($('pgn').value);
+    const bpm = $('bpm').value.trim();
+    if (bpm && !(+bpm >= 40 && +bpm <= 300)) throw new Error('BPM은 40~300 사이 숫자로 넣어주세요');
+    const next = buildTimeline(g.moves, start);
+    // 박자 기준점: 첫 songtime 수(박에 맞춰 찍었다고 보고 마디 첫 박으로 삼음), 없으면 영상 0초
+    const anchor = next.shown.find(m => m.tags.songtime != null);
+    next.beatPeriod = bpm ? 60 / +bpm : 0;
+    next.beat0 = anchor ? anchor.tags.songtime - start : 0;
+    const endT = next.times.at(-1); // 체크메이트로 끝나면 체크메이트 소리가 끝날 때까지 마지막 화면 유지
+    if (next.shown.at(-1).move.san.includes('#') && sfx.checkmate) next.duration = Math.max(next.duration, endT + sfx.checkmate.duration);
+    musicStart = start; game = g; tl = next; flip = $('flip').checked;
     const warn = [...game.warnings];
     if (audio.src && audio.duration && musicStart + tl.duration > audio.duration) warn.push('음악이 영상보다 먼저 끝납니다');
     $('seek').max = tl.duration; tPaused = 0;
@@ -506,6 +505,7 @@ $('music').onchange = e => { audio.src = URL.createObjectURL(e.target.files[0]);
 $('apply').onclick = apply;
 for (const id of ['musicVol', 'sfxVol']) $(id).oninput = e => { e.target.nextElementSibling.value = e.target.value + '%'; };
 $('flip').onchange = apply;
+$('bpm').onchange = apply;
 $('play').onclick = () => playing ? pause() : play(tPaused >= tl.duration ? 0 : tPaused);
 $('seek').oninput = e => { const t = +e.target.value; if (playing) { pause(); play(t); } else tPaused = t; };
 $('render').onclick = async () => {
