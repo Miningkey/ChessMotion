@@ -293,7 +293,7 @@ function trimSilence(buf) {
   return out;
 }
 async function setSfx(name, bytes) { sfx[name] = trimSilence(await decoder.decodeAudioData(await bytes)); }
-for (const k in DEFAULT_SFX) setSfx(k, fetch(DEFAULT_SFX[k]).then(r => r.arrayBuffer()));
+const sfxReady = Promise.all(Object.keys(DEFAULT_SFX).map(k => setSfx(k, fetch(DEFAULT_SFX[k]).then(r => r.arrayBuffer()))));
 const SFX_NAMES = ['move', 'capture', 'castle', 'check', 'checkmate', 'promote', 'brilliant'];
 const LOOKAHEAD = 0.1; // 화면 갱신을 기다리면 소리가 늦으므로 오디오 시계로 미리 예약
 const pendingSfx = new Set();
@@ -362,6 +362,8 @@ function apply() {
     flip = $('flip').checked;
     game = parsePgn($('pgn').value);
     tl = buildTimeline(game.moves, musicStart);
+    const endT = tl.times.at(-1); // 체크메이트로 끝나면 체크메이트 소리가 끝날 때까지 마지막 화면 유지
+    if (tl.shown.at(-1).move.san.includes('#') && sfx.checkmate) tl.duration = Math.max(tl.duration, endT + sfx.checkmate.duration);
     const warn = [...game.warnings];
     if (audio.src && audio.duration && musicStart + tl.duration > audio.duration) warn.push('음악이 영상보다 먼저 끝납니다');
     $('seek').max = tl.duration; tPaused = 0;
@@ -391,6 +393,7 @@ $('sfx').onchange = async e => {
     if (!SFX_NAMES.includes(name)) continue;
     try { await setSfx(name, f.arrayBuffer()); } catch { /* 소리 파일이 아니면 건너뜀 */ }
   }
+  apply(); // 체크메이트 소리 길이가 바뀌었을 수 있음
 };
 $('music').onchange = e => { audio.src = URL.createObjectURL(e.target.files[0]); audio.onloadedmetadata = apply; };
 $('apply').onclick = apply;
@@ -420,6 +423,7 @@ $('render').onclick = async () => {
 };
 
 window.app = { parsePgn, buildTimeline, parseTime }; // 테스트용
+await sfxReady;
 apply();
 requestAnimationFrame(frame);
 </script>
