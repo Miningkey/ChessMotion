@@ -410,8 +410,8 @@ function camera(t) {
     cam.s *= 1 + zoomed * (k % 4 === 0 ? 0.03 : 0.0175) * Math.exp(-(x - k) * tl.beatPeriod * 8);
     // highlight: 박마다 크게 줌인했다가 박 사이에 줌아웃(마디 첫 박은 더 크게). semihi는 제외
     if (hl.w > 0 && !hl.semi) cam.s *= 1 + hl.w * (k % 4 === 0 ? 0.22 : 0.15) * (0.5 + 0.5 * Math.cos(2 * Math.PI * (x - k))) ** 3;
-    // !!·! highlight: 박마다 시계·반시계 10도 끝에 닿음. 박 근처에선 아주 느리고 박 사이에서 빠르게 넘어감
-    if (hl.w > 0 && hl.extra) { const u = x - k, e = u * u / (u * u + (1 - u) ** 2); cam.rot = (10 * Math.PI / 180) * hl.w * Math.cos(Math.PI * (k + e)); }
+    // !!·! highlight: 박마다 시계·반시계 10도 끝에 닿는 일정한 흔들림(사인파)
+    if (hl.w > 0 && hl.extra) cam.rot = (10 * Math.PI / 180) * hl.w * Math.cos(Math.PI * x);
   }
   return { rot: 0, ...cam, hl };
 }
