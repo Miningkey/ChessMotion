@@ -545,7 +545,7 @@ function render(t) {
     }
     if (m.tags.cls) { // 아이콘: 회전하며 튕겨 나옴
       const k = clamp01(d / 0.35);
-      drawBadge(m.tags.cls, m.move.to, easeOutBack(k) * (1 + (hl.k === i ? hl.w * (hl.semi ? 0.4 : 1.2 + 0.1 * Math.sin(d * 6)) : 0)), -0.6 * (1 - k));
+      drawBadge(m.tags.cls, m.move.to, easeOutBack(k) * (1 + (hl.k === i ? hl.w * (hl.semi ? 0.15 : 0.4 + 0.05 * Math.sin(d * 6)) : 0)), -0.6 * (1 - k));
     }
   }
   ctx.restore();
