@@ -293,6 +293,19 @@ function drawHighlightPath(hl, prog) {
   ctx.restore();
 }
 
+// 체크: 체크를 건 기물에서 킹까지 공격이 지나가는 칸(킹 칸 포함). 직선 기물이 아니면 킹 칸만
+function checkSquares(m) {
+  if (m._checkSqs) return m._checkSqs;
+  const c = new Chess(m.after), king = Object.entries(fenBoard(m.after)).find(([, p]) => p === (m.color === 'w' ? 'b' : 'w') + 'K')[0];
+  const sqs = new Set([king]), kf = king.charCodeAt(0), kr = +king[1];
+  for (const a of c.attackers(king, m.color)) {
+    let f = a.charCodeAt(0), r = +a[1]; const df = Math.sign(kf - f), dr = Math.sign(kr - r);
+    if (!'qrb'.includes(c.get(a).type)) continue;
+    for (f += df, r += dr; f !== kf || r !== kr; f += df, r += dr) sqs.add(String.fromCharCode(f) + r);
+  }
+  return (m._checkSqs = [...sqs]);
+}
+
 // highlight 효과(카메라 좌표계 안): 어둡게, 빨려드는 불꽃, 후광, 빛나는 기물, 충격파, 폭발 불꽃, 불씨, (!!·!) 퍼지는 빛의 원. 색은 평가 색
 function drawHighlightFX(hl, t, board, pieceScale) {
   const [cx, cy] = sqCenter(hl.sq), d = hl.d, w = hl.w, col = hl.col, COLORS = [col, whiten(col, 0.5), '#ffffff'];
@@ -395,8 +408,8 @@ function camera(t) {
     const zoomed = clamp01((cam.s - 1) / (FOLLOW_ZOOM - 1));
     const x = (t - tl.beat0) / tl.beatPeriod, k = Math.floor(x);
     cam.s *= 1 + zoomed * (k % 4 === 0 ? 0.03 : 0.0175) * Math.exp(-(x - k) * tl.beatPeriod * 8);
-    // !!·! highlight: 박에 맞춰 시계·반시계 10도를 부드럽게 오감(박마다 끝에 닿음)
-    if (hl.w > 0 && hl.extra) cam.rot = (10 * Math.PI / 180) * hl.w * Math.cos(Math.PI * x);
+    // !!·! highlight: 박마다 시계·반시계 10도 끝에 닿음. 박 근처에선 아주 느리고 박 사이에서 빠르게 넘어감
+    if (hl.w > 0 && hl.extra) { const u = x - k, e = u ** 3 / (u ** 3 + (1 - u) ** 3); cam.rot = (10 * Math.PI / 180) * hl.w * Math.cos(Math.PI * (k + e)); }
   }
   return { rot: 0, ...cam, hl };
 }
@@ -446,6 +459,10 @@ function render(t) {
 
   if (hl.w > 0) drawHighlightPath(hl, moving === hl.m.move ? easeInOut(p) : hl.d >= 0 ? 1 : 0);
 
+  if (landed && /[+#]/.test(landed.move.san)) { // 체크한 행마 경로를 빨갛게
+    ctx.fillStyle = `rgba(230,40,40,${0.4 * clamp01(d / 0.2)})`;
+    for (const sq of checkSquares(landed.move)) { const [x, y] = sqXY(sq); ctx.fillRect(x, y, SQ, SQ); }
+  }
   if (landed && /[+#]/.test(landed.move.san)) { // 체크: 킹 칸에 빨간 빛이 맥박처럼
     const [x, y] = sqCenter(kingOf(landed.move.color === 'w' ? 'b' : 'w'));
     const a = mate ? 0.8 : 0.55 + 0.25 * Math.sin(d * Math.PI * 4);
