@@ -61,6 +61,7 @@
   <div><button id="play">▶ 재생</button> <span id="time"></span></div>
   <input type="range" id="seek" min="0" max="1" step="0.01" value="0">
   <button id="render">렌더링 (webm 다운로드)</button>
+  <button id="renderOffline">오프라인 렌더링 (webm, 프레임 빠짐 없음)</button>
   <div id="msg"></div>
 </div>
 <div id="stage"><canvas id="cv" width="1080" height="1920"></canvas></div>
@@ -653,7 +654,7 @@ function drawVs(w, d) {
 // ---------- 재생 / 녹화 ----------
 const $ = id => document.getElementById(id);
 const audio = new Audio();
-let actx, gain, sfxGain, audioOut, musicStart = 0, playing = false, tPaused = 0, clock0 = 0, lastT = 0, recorder = null;
+let offline = false, actx, gain, sfxGain, audioOut, musicStart = 0, playing = false, tPaused = 0, clock0 = 0, lastT = 0, recorder = null;
 
 // 기본 효과음: sounds/ 폴더의 mp3. capture · castle · promote 파일이 없으면 move 소리를 씀
 const DEFAULT_SFX = {
@@ -680,12 +681,15 @@ const sfxReady = Promise.all(Object.keys(DEFAULT_SFX).map(k => setSfx(k, fetch(D
 const LOOKAHEAD = 0.1; // 화면 갱신을 기다리면 소리가 늦으므로 오디오 시계로 미리 예약
 const pendingSfx = new Set();
 // 기본 소리 하나 + 체크메이트(#)와 묘수(!!)는 그 위에 겹쳐서
-function playSfx({ move: m, tags }, delay) {
+function sfxNames({ move: m, tags }) {
   const names = [/\+/.test(m.san) ? 'check' : m.promotion ? 'promote'
     : m.isKingsideCastle() || m.isQueensideCastle() ? 'castle' : m.captured ? 'capture' : 'move'];
   if (m.san.includes('#')) names.push('checkmate');
   if (tags.cls === '!!') names.push('brilliant');
-  for (const name of names) {
+  return names;
+}
+function playSfx(entry, delay) {
+  for (const name of sfxNames(entry)) {
     const buf = sfx[name] || sfx.move;
     if (!buf) continue; // 아직 디코딩 중
     const src = actx.createBufferSource();
@@ -720,7 +724,7 @@ function pause() {
 }
 
 function frame() {
-  if (tl) {
+  if (tl && !offline) {
     let t = now();
     if (playing && t >= tl.duration) {
       pause(); t = tPaused = tl.duration;
@@ -805,6 +809,81 @@ try {
 for (const id of ['musicVol', 'sfxVol']) $(id).nextElementSibling.value = $(id).value + '%';
 const saveSettings = () => localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(SAVED.map(id => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value]))));
 for (const id of SAVED) $(id).addEventListener(id === 'flip' ? 'change' : 'input', saveSettings);
+
+// ---------- 오프라인 렌더링: 프레임을 하나씩 그려 WebCodecs로 인코딩(실시간이 아니라 느려도 프레임이 빠지지 않음) ----------
+const FPS = 30, SR = 48000;
+let musicCache = { src: null, buf: null };
+async function mixAudio(dur) { // 음악 + 효과음을 실시간 재생과 같은 규칙으로 미리 섞음
+  const oac = new OfflineAudioContext(2, Math.ceil(dur * SR), SR);
+  if (audio.src) {
+    if (musicCache.src !== audio.src) musicCache = { src: audio.src, buf: await oac.decodeAudioData(await (await fetch(audio.src)).arrayBuffer()) };
+    const src = oac.createBufferSource(), g = oac.createGain(), vol = $('musicVol').value / 100;
+    src.buffer = musicCache.buf; src.connect(g); g.connect(oac.destination);
+    g.gain.setValueAtTime(vol, 0); g.gain.setValueAtTime(vol, Math.max(0, dur - FADE)); g.gain.linearRampToValueAtTime(0, dur);
+    src.start(0, musicStart);
+  }
+  const sg = oac.createGain(); sg.gain.value = $('sfxVol').value / 100; sg.connect(oac.destination);
+  tl.times.forEach((ti, k) => sfxNames(tl.shown[k]).forEach(name => {
+    const buf = sfx[name] || sfx.move; if (!buf) return;
+    const src = oac.createBufferSource(); src.buffer = buf; src.connect(sg); src.start(ti);
+  }));
+  return oac.startRendering();
+}
+async function pickConfig(Enc, list) {
+  for (const c of list) if ((await Enc.isConfigSupported(c.config)).supported) return c;
+  return null;
+}
+$('renderOffline').onclick = async () => {
+  if (!tl || recorder || offline) return;
+  if (!window.VideoEncoder || !window.AudioEncoder) { $('msg').textContent = '이 브라우저는 오프라인 렌더링(WebCodecs)을 지원하지 않습니다. 크롬이나 엣지를 써 주세요.'; return; }
+  if (playing) pause();
+  offline = true; $('renderOffline').disabled = $('render').disabled = true;
+  const msg = $('msg');
+  try {
+    const { Muxer, ArrayBufferTarget } = await import('https://cdn.jsdelivr.net/npm/webm-muxer@5.1.4/build/webm-muxer.mjs');
+    const v = await pickConfig(VideoEncoder, [
+      { mux: 'V_VP9', config: { codec: 'vp09.00.10.08', width: W, height: H, bitrate: 8e6, framerate: FPS } },
+      { mux: 'V_VP8', config: { codec: 'vp8', width: W, height: H, bitrate: 8e6, framerate: FPS } }]);
+    const a = await pickConfig(AudioEncoder, [{ mux: 'A_OPUS', config: { codec: 'opus', sampleRate: SR, numberOfChannels: 2, bitrate: 192000 } }]);
+    if (!v || !a) throw new Error('이 브라우저에서 VP9/VP8 또는 Opus 인코딩을 쓸 수 없습니다');
+    const muxer = new Muxer({ target: new ArrayBufferTarget(), firstTimestampBehavior: 'offset',
+      video: { codec: v.mux, width: W, height: H, frameRate: FPS }, audio: { codec: a.mux, sampleRate: SR, numberOfChannels: 2 } });
+    let fail = null;
+    const venc = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: e => fail = e });
+    const aenc = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: e => fail = e });
+    venc.configure(v.config); aenc.configure(a.config);
+
+    msg.textContent = '오프라인 렌더링: 소리 섞는 중…';
+    const mix = await mixAudio(tl.duration), CH = 4800;
+    for (let i = 0; i < mix.length; i += CH) {
+      const n = Math.min(CH, mix.length - i), data = new Float32Array(n * 2);
+      data.set(mix.getChannelData(0).subarray(i, i + n), 0); data.set(mix.getChannelData(1).subarray(i, i + n), n);
+      const ad = new AudioData({ format: 'f32-planar', sampleRate: SR, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round(i / SR * 1e6), data });
+      aenc.encode(ad); ad.close();
+    }
+
+    const total = Math.ceil(tl.duration * FPS);
+    for (let i = 0; i < total; i++) {
+      if (fail) throw fail;
+      render(i / FPS);
+      const f = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      venc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close();
+      while (venc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 1));
+      if (i % 15 === 0) { msg.textContent = `오프라인 렌더링: ${i} / ${total} 프레임 (${Math.round(i / total * 100)}%)`; await new Promise(r => setTimeout(r, 0)); }
+    }
+    await venc.flush(); await aenc.flush();
+    if (fail) throw fail;
+    muxer.finalize();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([muxer.target.buffer], { type: 'video/webm' }));
+    link.download = 'chess-short.webm'; link.click();
+    msg.textContent = `오프라인 렌더링 완료 (${total} 프레임)`;
+  } catch (e) {
+    msg.textContent = '오프라인 렌더링 실패: ' + (e.message || e);
+  } finally {
+    offline = false; $('renderOffline').disabled = $('render').disabled = false;
+  }
+};
 
 $('classHelp').innerHTML = Object.entries(CLASS_LABELS).map(([code, label]) =>
   `<li><img src="${DEFAULT_ICONS[CLASSES[code]]}" alt=""><code>${code}</code> ${label}${code === '!!' ? ' (+소리)' : ''}</li>`).join('');
