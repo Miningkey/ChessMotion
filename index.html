@@ -310,7 +310,7 @@ function drawHighlightPath(hl, prog) {
   ctx.restore();
 }
 
-// 체크: 체크를 건 기물에서 킹까지 공격이 지나가는 칸(킹 칸 포함). 직선 기물이 아니면 킹 칸만
+// 체크: 체크를 건 기물에서 킹까지 공격이 지나가는 칸(킹 칸 포함, 직선 기물이 아니면 킹 칸만) + 킹이 피할 수 없는 주변 칸
 function checkSquares(m) {
   if (m._checkSqs) return m._checkSqs;
   const c = new Chess(m.after), king = Object.entries(fenBoard(m.after)).find(([, p]) => p === (m.color === 'w' ? 'b' : 'w') + 'K')[0];
@@ -319,6 +319,14 @@ function checkSquares(m) {
     let f = a.charCodeAt(0), r = +a[1]; const df = Math.sign(kf - f), dr = Math.sign(kr - r);
     if (!'qrb'.includes(c.get(a).type)) continue;
     for (f += df, r += dr; f !== kf || r !== kr; f += df, r += dr) sqs.add(String.fromCharCode(f) + r);
+  }
+  // 킹 주변 8칸 중 킹이 갈 수 없는 빈칸, 지켜지고 있는 상대(체크한 쪽) 기물 칸. 킹을 빼고 봐야 킹 뒤로 이어지는 공격도 잡힘
+  c.remove(king);
+  for (let df = -1; df <= 1; df++) for (let dr = -1; dr <= 1; dr++) {
+    const f = kf + df, r = kr + dr, sq = String.fromCharCode(f) + r;
+    if ((!df && !dr) || f < 97 || f > 104 || r < 1 || r > 8) continue;
+    const p = c.get(sq);
+    if ((!p || p.color === m.color) && c.attackers(sq, m.color).length) sqs.add(sq);
   }
   return (m._checkSqs = [...sqs]);
 }
