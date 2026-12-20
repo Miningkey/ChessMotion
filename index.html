@@ -61,6 +61,8 @@
   <div><button id="play">▶ 재생</button> <span id="time"></span></div>
   <input type="range" id="seek" min="0" max="1" step="0.01" value="0">
   <button id="render">렌더링 (webm 다운로드)</button>
+  <label>프레임 레이트 <select id="fps"><option value="30">30fps</option><option value="60">60fps</option></select></label>
+  <label class="row"><input type="checkbox" id="mblur"> 화면 전체 모션블러 (오프라인 렌더링만, 몇 배 느려짐)</label>
   <button id="renderOffline">오프라인 렌더링 (webm, 프레임 빠짐 없음)</button>
   <div id="msg"></div>
 </div>
@@ -519,7 +521,7 @@ function render(t) {
     const m = landed.move, cap = m.isEnPassant() ? m.to[0] + m.from[1] : m.to, e = easeOut(d / 0.45);
     const [x0, y0] = sqCenter(m.from), [x1, y1] = sqCenter(m.to), len = Math.hypot(x1 - x0, y1 - y0) || 1;
     const [x, y] = sqXY(cap), dx = (x1 - x0) / len, dy = (y1 - y0) / len;
-    for (let j = BLUR_N; j >= 0; j--) { // j>0: 모션 블러 잔상(조금 전 위치)
+    for (let j = fullBlur ? 0 : BLUR_N; j >= 0; j--) { // j>0: 모션 블러 잔상(조금 전 위치)
       const e = easeOut(Math.max(0, d - j * BLUR_T / BLUR_N) / 0.45), a = j ? BLUR_A * (1 - j / (BLUR_N + 1)) : 1;
       drawPiece(fenBoard(m.before)[cap], x + dx * SQ * 1.1 * e, y + dy * SQ * 1.1 * e - SQ * 0.6 * Math.sin(Math.PI * e),
         { alpha: (1 - e) * a, rot: (dx >= 0 ? 1 : -1) * 2.2 * e, scale: 1 - 0.3 * e, blur: j > 0 });
@@ -530,7 +532,7 @@ function render(t) {
     const x = lerp(x0, x1, q), y = lerp(y0, y1, q);
     ctx.fillStyle = `rgba(0,0,0,${0.3 * lift})`;
     ctx.beginPath(); ctx.ellipse(x + SQ / 2, y + SQ * 0.88, SQ * 0.32, SQ * 0.09, 0, 0, Math.PI * 2); ctx.fill();
-    for (let j = BLUR_N; j > 0; j--) { // 모션 블러: 조금 전 위치에 옅은 잔상. 빠를수록 길게 늘어남
+    for (let j = fullBlur ? 0 : BLUR_N; j > 0; j--) { // 모션 블러(화면 전체 블러 중엔 생략): 조금 전 위치에 옅은 잔상. 빠를수록 길게 늘어남
       const pj = Math.max(0, p - j * BLUR_T / moveDur(i + 1) / BLUR_N), qj = easeInOut(pj), lj = Math.sin(Math.PI * pj);
       drawPiece(code, lerp(x0, x1, qj), lerp(y0, y1, qj) - SQ * 0.12 * lj, { alpha: BLUR_A * (1 - j / (BLUR_N + 1)), scale: 1 + 0.08 * lj, blur: true });
     }
@@ -654,7 +656,7 @@ function drawVs(w, d) {
 // ---------- 재생 / 녹화 ----------
 const $ = id => document.getElementById(id);
 const audio = new Audio();
-let offline = false, actx, gain, sfxGain, audioOut, musicStart = 0, playing = false, tPaused = 0, clock0 = 0, lastT = 0, recorder = null;
+let offline = false, fullBlur = false, actx, gain, sfxGain, audioOut, musicStart = 0, playing = false, tPaused = 0, clock0 = 0, lastT = 0, recorder = null;
 
 // 기본 효과음: sounds/ 폴더의 mp3. capture · castle · promote 파일이 없으면 move 소리를 씀
 const DEFAULT_SFX = {
@@ -782,7 +784,7 @@ $('render').onclick = async () => {
   if (!tl || recorder) return;
   if (playing) pause();
   ensureAudio();
-  const stream = cv.captureStream(30);
+  const stream = cv.captureStream(+$('fps').value);
   audioOut.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
   const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
   const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8e6 });
@@ -801,17 +803,17 @@ $('render').onclick = async () => {
 };
 
 // 설정을 브라우저에 저장해 다시 열어도 유지(음악 파일은 브라우저가 기억하지 못해 매번 다시 골라야 함)
-const SAVED = ['pgn', 'musicStart', 'bpm', 'step', 'flip', 'musicVol', 'sfxVol'], STORE = 'chessmotion-settings';
+const SAVED = ['pgn', 'musicStart', 'bpm', 'step', 'flip', 'musicVol', 'sfxVol', 'fps', 'mblur'], STORE = 'chessmotion-settings';
 try {
   const saved = JSON.parse(localStorage.getItem(STORE) || '{}');
   for (const id of SAVED) if (id in saved) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = saved[id];
 } catch { /* 저장값이 깨졌으면 기본값으로 */ }
 for (const id of ['musicVol', 'sfxVol']) $(id).nextElementSibling.value = $(id).value + '%';
 const saveSettings = () => localStorage.setItem(STORE, JSON.stringify(Object.fromEntries(SAVED.map(id => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value]))));
-for (const id of SAVED) $(id).addEventListener(id === 'flip' ? 'change' : 'input', saveSettings);
+for (const id of SAVED) $(id).addEventListener(['flip', 'mblur', 'fps'].includes(id) ? 'change' : 'input', saveSettings);
 
 // ---------- 오프라인 렌더링: 프레임을 하나씩 그려 WebCodecs로 인코딩(실시간이 아니라 느려도 프레임이 빠지지 않음) ----------
-const FPS = 30, SR = 48000;
+const SR = 48000, BLUR_SUB = 8, SHUTTER = 0.5; // 화면 전체 블러: 프레임당 8장을 프레임 간격의 절반(180도 셔터) 동안 찍어 평균
 let musicCache = { src: null, buf: null };
 async function mixAudio(dur) { // 음악 + 효과음을 실시간 재생과 같은 규칙으로 미리 섞음
   const oac = new OfflineAudioContext(2, Math.ceil(dur * SR), SR);
@@ -837,13 +839,17 @@ $('renderOffline').onclick = async () => {
   if (!tl || recorder || offline) return;
   if (!window.VideoEncoder || !window.AudioEncoder) { $('msg').textContent = '이 브라우저는 오프라인 렌더링(WebCodecs)을 지원하지 않습니다. 크롬이나 엣지를 써 주세요.'; return; }
   if (playing) pause();
+  const FPS = +$('fps').value;
+  fullBlur = $('mblur').checked;
+  const acc = document.createElement('canvas'); acc.width = W; acc.height = H;
+  const actxBlur = acc.getContext('2d');
   offline = true; $('renderOffline').disabled = $('render').disabled = true;
   const msg = $('msg');
   try {
     const { Muxer, ArrayBufferTarget } = await import('https://cdn.jsdelivr.net/npm/webm-muxer@5.1.4/build/webm-muxer.mjs');
     const v = await pickConfig(VideoEncoder, [
-      { mux: 'V_VP9', config: { codec: 'vp09.00.10.08', width: W, height: H, bitrate: 8e6, framerate: FPS } },
-      { mux: 'V_VP8', config: { codec: 'vp8', width: W, height: H, bitrate: 8e6, framerate: FPS } }]);
+      { mux: 'V_VP9', config: { codec: 'vp09.00.10.08', width: W, height: H, bitrate: FPS > 30 ? 12e6 : 8e6, framerate: FPS } },
+      { mux: 'V_VP8', config: { codec: 'vp8', width: W, height: H, bitrate: FPS > 30 ? 12e6 : 8e6, framerate: FPS } }]);
     const a = await pickConfig(AudioEncoder, [{ mux: 'A_OPUS', config: { codec: 'opus', sampleRate: SR, numberOfChannels: 2, bitrate: 192000 } }]);
     if (!v || !a) throw new Error('이 브라우저에서 VP9/VP8 또는 Opus 인코딩을 쓸 수 없습니다');
     const muxer = new Muxer({ target: new ArrayBufferTarget(), firstTimestampBehavior: 'offset',
@@ -865,8 +871,15 @@ $('renderOffline').onclick = async () => {
     const total = Math.ceil(tl.duration * FPS);
     for (let i = 0; i < total; i++) {
       if (fail) throw fail;
-      render(i / FPS);
-      const f = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      let src = cv;
+      if (fullBlur) { // 하위 프레임을 차례로 누적 평균(j번째를 1/(j+1) 투명도로 덮으면 평균이 됨)
+        for (let j = 0; j < BLUR_SUB; j++) {
+          render(Math.max(0, i / FPS + (j / (BLUR_SUB - 1) - 0.5) * SHUTTER / FPS));
+          actxBlur.globalAlpha = 1 / (j + 1); actxBlur.drawImage(cv, 0, 0);
+        }
+        src = acc;
+      } else render(i / FPS);
+      const f = new VideoFrame(src, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
       venc.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close();
       while (venc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 1));
       if (i % 15 === 0) { msg.textContent = `오프라인 렌더링: ${i} / ${total} 프레임 (${Math.round(i / total * 100)}%)`; await new Promise(r => setTimeout(r, 0)); }
@@ -881,7 +894,7 @@ $('renderOffline').onclick = async () => {
   } catch (e) {
     msg.textContent = '오프라인 렌더링 실패: ' + (e.message || e);
   } finally {
-    offline = false; $('renderOffline').disabled = $('render').disabled = false;
+    offline = fullBlur = false; $('renderOffline').disabled = $('render').disabled = false;
   }
 };
 
