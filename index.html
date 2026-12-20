@@ -382,6 +382,7 @@ function frameMove(m) {
 
 // 카메라: 처음엔 보드 전체. 수마다 기물이 출발하기 CAM_LEAD초 전에 목표를 다음 수로 바꾸고,
 // 카메라는 스프링처럼 목표를 쫓아감(멈췄다 가는 끊김 없이). 되감기해도 같은 화면이 나오게 매번 0초부터 계산
+const BLUR_N = 10, BLUR_T = 0.07, BLUR_A = 0.22; // 모션 블러: 잔상 수, 잔상이 덮는 시간(초), 잔상 진하기
 const CAM_LEAD = 0.6, CAM_SPRING = 6, CAM_DT = 1 / 120;
 function camera(t) {
   tl.camKeys ??= tl.shown.map((e, i) => ({ t: tl.times[i] - moveDur(i) - CAM_LEAD, ...frameMove(e.move) }));
@@ -497,14 +498,25 @@ function render(t) {
     const m = landed.move, cap = m.isEnPassant() ? m.to[0] + m.from[1] : m.to, e = easeOut(d / 0.45);
     const [x0, y0] = sqCenter(m.from), [x1, y1] = sqCenter(m.to), len = Math.hypot(x1 - x0, y1 - y0) || 1;
     const [x, y] = sqXY(cap), dx = (x1 - x0) / len, dy = (y1 - y0) / len;
-    drawPiece(fenBoard(m.before)[cap], x + dx * SQ * 1.1 * e, y + dy * SQ * 1.1 * e - SQ * 0.6 * Math.sin(Math.PI * e),
-      { alpha: 1 - e, rot: (dx >= 0 ? 1 : -1) * 2.2 * e, scale: 1 - 0.3 * e });
+    for (let j = BLUR_N; j >= 0; j--) { // j>0: 모션 블러 잔상(조금 전 위치)
+      ctx.filter = j ? 'blur(4px)' : 'none';
+      const e = easeOut(Math.max(0, d - j * BLUR_T / BLUR_N) / 0.45), a = j ? BLUR_A * (1 - j / (BLUR_N + 1)) : 1;
+      drawPiece(fenBoard(m.before)[cap], x + dx * SQ * 1.1 * e, y + dy * SQ * 1.1 * e - SQ * 0.6 * Math.sin(Math.PI * e),
+        { alpha: (1 - e) * a, rot: (dx >= 0 ? 1 : -1) * 2.2 * e, scale: 1 - 0.3 * e });
+    }
+    ctx.filter = 'none';
   }
   for (const [code, a, b] of anims) { // 들어 올렸다가 내려놓기 + 그림자
     const [x0, y0] = sqXY(a), [x1, y1] = sqXY(b), q = easeInOut(p), lift = Math.sin(Math.PI * clamp01(p));
     const x = lerp(x0, x1, q), y = lerp(y0, y1, q);
     ctx.fillStyle = `rgba(0,0,0,${0.3 * lift})`;
     ctx.beginPath(); ctx.ellipse(x + SQ / 2, y + SQ * 0.88, SQ * 0.32, SQ * 0.09, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.filter = 'blur(4px)'; // 잔상 윤곽선이 계단처럼 보이지 않게 뭉갬
+    for (let j = BLUR_N; j > 0; j--) { // 모션 블러: 조금 전 위치에 옅은 잔상. 빠를수록 길게 늘어남
+      const pj = Math.max(0, p - j * BLUR_T / moveDur(i + 1) / BLUR_N), qj = easeInOut(pj), lj = Math.sin(Math.PI * pj);
+      drawPiece(code, lerp(x0, x1, qj), lerp(y0, y1, qj) - SQ * 0.12 * lj, { alpha: BLUR_A * (1 - j / (BLUR_N + 1)), scale: 1 + 0.08 * lj });
+    }
+    ctx.restore();
     drawPiece(code, x, y - SQ * 0.12 * lift, { scale: 1 + 0.08 * lift });
   }
 
